@@ -30,7 +30,7 @@ from app.models import AgentSession
 from app.telegram_checkpoint import read_checkpoint, save_checkpoint
 
 logger = logging.getLogger(__name__)
-
+MAX_INCOMING_TEXT_CHARS = 4000
 IMAGE_MIME_BY_SUFFIX = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -336,6 +336,12 @@ class TelegramService:
             "Telegram answer start: chat=%s with_image=%s text=%r",
             chat_id, content_blocks is not None, text[:120],
         )
+        if len(text) > MAX_INCOMING_TEXT_CHARS:
+            await self._send(
+                token, chat_id,
+                "Слишком длинное сообщение: не более 4000 символов за раз.",
+            )
+            return
         session_ids = await self._ensure_session(chat_id)
         if session_ids is None:
             await self._send(token, chat_id, "Агент временно недоступен: попробуйте позже.")
