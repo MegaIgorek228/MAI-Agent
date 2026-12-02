@@ -2,7 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     ports:
-      - "5432:5432"
+      - "5433:5432"
     environment:
       # The service (operational) database only. The agent's own database
       # (mai_agent) and the synthetic ФИС ГИА database (mai_fis_gia) are
@@ -28,7 +28,7 @@ services:
       HERMES_COMMAND: ${HERMES_COMMAND:-hermes-acp}
       HERMES_CWD: ${HERMES_CWD:-/app}
       ACP_STARTUP_TIMEOUT_SECONDS: ${ACP_STARTUP_TIMEOUT_SECONDS:-180}
-      ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-600}
+      ACP_PROMPT_TIMEOUT_SECONDS: ${ACP_PROMPT_TIMEOUT_SECONDS:-60}
       HERMES_MAX_PROCESSES: ${HERMES_MAX_PROCESSES:-8}
       HERMES_IDLE_TIMEOUT_SECONDS: ${HERMES_IDLE_TIMEOUT_SECONDS:-900}
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-http://backend:8000/mcp}

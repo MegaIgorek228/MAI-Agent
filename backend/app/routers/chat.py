@@ -21,7 +21,6 @@ from app.hermes_client import HermesUnavailableError, hermes_manager, with_image
 from app.models import AgentSession
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
 _IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 
 
@@ -36,7 +35,7 @@ class ImagePayload(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
+    content: str = Field(min_length=1, max_length=4000)
     image: ImagePayload | None = None
 
 

@@ -39,7 +39,9 @@ def _url_for_db_name(url: str, db_name: str) -> str:
     """Return ``url`` with the database name swapped for ``db_name``."""
     if url.startswith("sqlite"):
         return url
-    return str(make_url(url).set(database=db_name))
+    # render_as_string(False): SQLAlchemy >= 2.1 masks the
+    # password as "****" in str(URL), which would break authentication.
+    return make_url(url).set(database=db_name).render_as_string(False)
 
 
 def _make_engine(url: str):
