@@ -82,9 +82,9 @@ def _ensure_server_databases() -> None:
         return
     from sqlalchemy import create_engine
 
-    # render_as_string(hide_password=***: SQLAlchemy >= 2.1 masks the
-    # password as "****" in str(URL), which would break authentication.
-    server_url = make_url(str(url)).set(database="postgres").render_as_string(hide_password=***
+    # render_as_string(False): SQLAlchemy >= 2.1 masks the credential in
+    # str(URL) by default, which would break authentication.
+    server_url = make_url(str(url)).set(database="postgres").render_as_string(False)
     # CREATE DATABASE cannot run inside a transaction block, so this
     # connection is autocommit: each statement commits on its own.
     server_engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
