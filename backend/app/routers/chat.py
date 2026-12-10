@@ -8,22 +8,22 @@ back through the ACP ``session/load`` replay.
 
 import base64
 import binascii
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from uuid import UUID
+from starlette.concurrency import run_in_threadpool
 
+from app.chat_images import ChatImageTooLarge, InvalidChatImage, prepare_chat_image
+from app.chat_links import public_chat_links
 from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
 from app.models import AgentSession
 
 router = APIRouter(prefix="/chat", tags=["chat"])
-
-_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
-
 
 class SessionCreate(BaseModel):
     source: str = Field(default="web", pattern="^(web|telegram)$")
@@ -98,7 +98,12 @@ async def list_messages(
     if not session.hermes_session_id:
         return []
     try:
-        return await hermes_manager.history(str(session.id), session.hermes_session_id)
+        messages = await hermes_manager.history(str(session.id), session.hermes_session_id)
+        return [
+            {**message, "content": public_chat_links(message["content"])}
+            if message["role"] == "assistant" else message
+            for message in messages
+        ]
     except HermesUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -116,15 +121,18 @@ async def send_message(
     content_blocks = None
     prompt_text = payload.content
     if payload.image is not None:
-        if payload.image.mime_type.lower() not in _IMAGE_MIME_TYPES:
-            raise HTTPException(status_code=422, detail="Unsupported image type")
         try:
-            raw_size = base64.b64decode(payload.image.data, validate=True)
+            raw = base64.b64decode(payload.image.data, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise HTTPException(status_code=422, detail="Image data is not valid base64") from exc
-        if len(raw_size) > get_settings().max_image_size_bytes:
-            raise HTTPException(status_code=413, detail="Image is too large")
-        content_blocks = {"data": payload.image.data, "mime_type": payload.image.mime_type}
+        try:
+            content_blocks = await run_in_threadpool(
+                prepare_chat_image, raw, get_settings().max_image_size_bytes, payload.image.mime_type
+            )
+        except ChatImageTooLarge as exc:
+            raise HTTPException(status_code=413, detail="Image is too large") from exc
+        except InvalidChatImage as exc:
+            raise HTTPException(status_code=422, detail="Invalid or unsupported image") from exc
         prompt_text = with_image_instruction(payload.content)
 
     try:
@@ -143,7 +151,7 @@ async def send_message(
     db.commit()
     if not response:
         raise HTTPException(status_code=502, detail="Hermes returned an empty response")
-    return {"role": "assistant", "content": response}
+    return {"role": "assistant", "content": public_chat_links(response)}
 
 
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

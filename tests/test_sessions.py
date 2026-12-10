@@ -3,12 +3,14 @@
 The Hermes ACP layer (``hermes_manager``) is mocked; the database is real.
 """
 import base64
-from types import SimpleNamespace
+from io import BytesIO
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
-from app import hermes_client
 from app.hermes_client import hermes_manager, with_image_instruction
+from conftest import IMAGE_MARKER
+from PIL import Image
 
 
 def _mock_hermes(monkeypatch, hermes_session_id="hermes-abc-123"):
@@ -78,29 +80,72 @@ def test_send_message_replies_and_history_is_served(client, monkeypatch):
     ]
 
 
-def test_send_message_with_image_passes_content_blocks(client, monkeypatch):
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "GIF", "WEBP"])
+def test_send_message_with_image_passes_content_blocks(
+    client, monkeypatch, image_with_metadata, image_format,
+):
     _mock_hermes(monkeypatch)
+    prompt = AsyncMock(return_value=("answered-image", "hermes-abc-123"))
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
     session_id = client.post("/chat/sessions", json={}).json()["id"]
-    png_1x1 = base64.b64encode(b"\x89PNG fake image bytes").decode()
+    raw = image_with_metadata(image_format)
+    mime = f"image/{image_format.lower()}"
+    caption = "Describe this image"
     response = client.post(
         f"/chat/sessions/{session_id}/messages",
-        json={"content": "что это?", "image": {"data": png_1x1, "mime_type": "image/png"}},
+        json={"content": caption, "image": {"data": base64.b64encode(raw).decode(), "mime_type": mime}},
     )
     assert response.status_code == 200
-    assert response.json()["content"] == "answered-image:image/png"
+    assert response.json()["content"] == "answered-image"
+    assert prompt.call_args.args[2] == with_image_instruction(caption)
+    block = prompt.call_args.kwargs["content_blocks"]
+    actual = base64.b64decode(block["data"])
+    assert block["mime_type"] == mime
+    assert IMAGE_MARKER not in actual
+    assert b"Photoshop 3.0" not in actual
+    with Image.open(BytesIO(actual)) as image:
+        image.load()
+        assert image.format == image_format
+        assert image.size == ((2, 3) if image_format in {"JPEG", "WEBP"} else (3, 2))
+        assert not image.getexif()
 
 
-def test_send_message_rejects_bad_image(client, monkeypatch):
+def test_send_message_rejects_bad_image(client, monkeypatch, image_with_metadata):
     _mock_hermes(monkeypatch)
+    prompt = AsyncMock()
+    monkeypatch.setattr(hermes_manager, "prompt", prompt)
     session_id = client.post("/chat/sessions", json={}).json()["id"]
     assert client.post(
         f"/chat/sessions/{session_id}/messages",
         json={"content": "x", "image": {"data": "AAAA", "mime_type": "text/plain"}},
     ).status_code == 422
+    for raw, mime in [(b"broken", "image/png"), (image_with_metadata("PNG"), "image/jpeg")]:
+        assert client.post(
+            f"/chat/sessions/{session_id}/messages",
+            json={"content": "x", "image": {"data": base64.b64encode(raw).decode(), "mime_type": mime}},
+        ).status_code == 422
     assert client.post(
         f"/chat/sessions/{session_id}/messages",
         json={"content": "x", "image": {"data": "!!!not-base64!!!", "mime_type": "image/png"}},
     ).status_code == 422
+    prompt.assert_not_awaited()
+
+
+def test_web_public_links_canonicalized_in_response_and_history(client, monkeypatch):
+    _mock_hermes(monkeypatch)
+    public = "https://priem.mai.ru/base/score/"
+    dirty = f"{public}?full_name=SYNTHETIC_PRIVATE#SYNTHETIC_PRIVATE"
+    bad_path = f"{public}SYNTHETIC_PRIVATE"
+    model_reply = f"{dirty} {bad_path}"
+    expected = f"{public} [ссылка скрыта]"
+    monkeypatch.setattr(hermes_manager, "prompt", AsyncMock(return_value=(model_reply, "hermes-abc-123")))
+    monkeypatch.setattr(hermes_manager, "history", AsyncMock(return_value=[
+        {"role": "assistant", "content": model_reply},
+    ]))
+    session_id = client.post("/chat/sessions", json={}).json()["id"]
+    route = f"/chat/sessions/{session_id}/messages"
+    assert client.post(route, json={"content": "Where can I read this?"}).json()["content"] == expected
+    assert client.get(route).json() == [{"role": "assistant", "content": expected}]
 
 
 def test_delete_session(client, monkeypatch):
