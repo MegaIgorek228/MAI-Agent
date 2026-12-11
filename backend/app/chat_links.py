@@ -4,18 +4,24 @@ import re
 from urllib.parse import urlsplit
 
 _PUBLIC_PATHS = {
-    "mai.ru": {"/"},
+    "mai.ru": {"/", "/abitur/priemDoc/", "/abitur/priemElDoc/", "/abitur/priemPost/"},
     "priem.mai.ru": {
         "/",
         "/base/score/",
+        "/base/apply/",
         "/base/offers/",
         "/base/tuition-fees/",
         "/orders/deadlines/",
+        "/orders/application/",
+        "/spec/apply/",
+        "/spo/application/",
         "/calendar/",
     },
 }
 _URL = re.compile(
-    r"https?://[^\s<>\"']+|(?<![\w.@/])(?:www\.|priem\.mai\.ru\b|mai\.ru\b)[^\s<>\"']*",
+    r"(?:https?://|(?<![\w.@/])//)[^\s<>\"'\x60]+"
+    r"|(?<![\w.@/])(?:www\.|(?:priem\.)?mai\.ru\b|"
+    r"(?:[\w-]+\.)+[a-zа-я]{2,63}(?=[:/?#]))[^\s<>\"'\x60]*",
     re.IGNORECASE,
 )
 
@@ -26,6 +32,8 @@ def public_chat_links(text: str) -> str:
         url = original.rstrip(".,;!?)]")
         suffix = original[len(url) :]
         try:
+            if url.startswith("//"):
+                url = "https:" + url
             parts = urlsplit(url if "://" in url else "https://" + url)
             host = parts.hostname
             path = parts.path.rstrip("/") + "/"

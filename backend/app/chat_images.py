@@ -38,13 +38,18 @@ def prepare_chat_image(
             durations = []
             loop = image.info.get("loop")
             default_image = bool(image.info.get("default_image"))
+            transparency = None
             for index in range(frame_count):
                 image.seek(index)
                 frame = ImageOps.exif_transpose(image)
                 if image_format == "JPEG":
                     frame = frame.convert("RGB")
-                elif frame_count > 1 or "transparency" in frame.info:
+                elif frame_count > 1 or (
+                    "transparency" in frame.info and frame.mode not in {"I", "I;16"}
+                ):
                     frame = frame.convert("RGBA")
+                if image_format == "PNG" and frame.mode in {"I", "I;16"}:
+                    transparency = frame.info.get("transparency")
                 frame.info.clear()
                 if hasattr(frame, "encoderinfo"):
                     frame.encoderinfo = {}
@@ -52,6 +57,8 @@ def prepare_chat_image(
                 if not (default_image and index == 0):
                     durations.append(int(image.info.get("duration") or 0))
             options = {}
+            if transparency is not None:
+                options["transparency"] = transparency
             if frame_count > 1:
                 options.update(save_all=True, append_images=frames[1:], duration=durations)
                 if loop is not None:

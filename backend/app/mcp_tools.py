@@ -173,9 +173,7 @@ def get_synthetic_ege_results(candidate_id: str) -> dict[str, object]:
 
 def store_confirmed_ege_results(snapshot: EgeSnapshot) -> bool:
     """Commit a Backend-confirmed snapshot if the unique registry result still matches."""
-    with FisSessionLocal() as registry:
-        _, current = _lookup_scores(registry, snapshot.full_name, snapshot.date_of_birth)
-    if current != snapshot or not snapshot.scores:
+    if not snapshot.scores:
         return False
     candidate_id = snapshot.candidate_id
     identity = {"full_name": snapshot.full_name, "date_of_birth": snapshot.date_of_birth}
@@ -191,6 +189,10 @@ def store_confirmed_ege_results(snapshot: EgeSnapshot) -> bool:
                 text("SELECT pg_advisory_xact_lock(hashtextextended(:candidate_id, 0))"),
                 {"candidate_id": candidate_id},
             )
+        with FisSessionLocal() as registry:
+            _, current = _lookup_scores(registry, snapshot.full_name, snapshot.date_of_birth)
+        if current != snapshot:
+            return False
         applicant_ids = db.scalars(
             text(
                 "SELECT CAST(id AS TEXT) FROM applicants "

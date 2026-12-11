@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.chat_images import ChatImageTooLarge, InvalidChatImage, prepare_chat_image
 from app.chat_links import public_chat_links
+from app.chat_privacy import SCORE_IMAGE_INSTRUCTION, minimize_chat_input, needs_score_image_crop
 from app.config import get_settings
 from app.db import SessionLocal
 from app.hermes_client import (
@@ -304,6 +305,9 @@ class TelegramService:
     ) -> None:
         if not chat_id or not photos:
             return
+        if needs_score_image_crop(caption):
+            await self._send(token, chat_id, SCORE_IMAGE_INSTRUCTION)
+            return
         largest = max(photos, key=lambda item: int(item.get("file_size", 0)))
         if int(largest.get("file_size") or 0) > get_settings().max_image_size_bytes:
             await self._send(token, chat_id, "Изображение слишком большое.")
@@ -348,7 +352,9 @@ class TelegramService:
             await self._send(token, chat_id, "Агент временно недоступен: попробуйте позже.")
             return
         app_session_id, hermes_session_id = session_ids
-        prompt_text = with_image_instruction(text) if content_blocks is not None else text
+        prompt_text = minimize_chat_input(text)
+        if content_blocks is not None:
+            prompt_text = with_image_instruction(prompt_text)
         logger.info("Telegram hermes prompt start: session=%s", app_session_id)
         t1 = datetime.now(UTC)
         try:

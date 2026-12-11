@@ -3,7 +3,21 @@ from io import BytesIO
 
 import pytest
 from app.chat_images import ChatImageTooLarge, prepare_chat_image
-from PIL import Image
+from PIL import Image, PngImagePlugin
+
+
+def test_grayscale_png_preserves_16_bit_pixels_and_transparency():
+    source = Image.frombytes("I;16", (3, 1), b"\x00\x00\x00\x01\x00\x80")
+    pnginfo = PngImagePlugin.PngInfo()
+    pnginfo.add_text("Comment", "synthetic metadata")
+    raw = BytesIO()
+    source.save(raw, "PNG", transparency=256, pnginfo=pnginfo)
+
+    result = prepare_chat_image(raw.getvalue(), 4096, "image/png")
+    with Image.open(BytesIO(base64.b64decode(result["data"]))) as cleaned:
+        assert cleaned.mode == "I;16"
+        assert [cleaned.getpixel((x, 0)) for x in range(3)] == [0, 256, 32768]
+        assert cleaned.info == {"transparency": 256}
 
 
 @pytest.mark.parametrize("image_format", ["GIF", "WEBP", "PNG"])

@@ -12,12 +12,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.chat_images import ChatImageTooLarge, InvalidChatImage, prepare_chat_image
 from app.chat_links import public_chat_links
+from app.chat_privacy import SCORE_IMAGE_INSTRUCTION, minimize_chat_input, needs_score_image_crop
 from app.config import get_settings
 from app.db import get_db
 from app.hermes_client import HermesUnavailableError, hermes_manager, with_image_instruction
@@ -26,8 +26,8 @@ from app.models import AgentSession
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 class SessionCreate(BaseModel):
-    source: str = Field(default="web", pattern="^(web|telegram)$")
-    external_id: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="web", pattern="^web$")
+    external_id: None = None
 
 
 class ImagePayload(BaseModel):
@@ -42,7 +42,7 @@ class MessageCreate(BaseModel):
 
 def _session_or_404(db: Session, session_id: UUID) -> AgentSession:
     session = db.get(AgentSession, session_id)
-    if session is None:
+    if session is None or session.source != "web":
         raise HTTPException(status_code=404, detail="Session not found")
     return session
 
@@ -61,17 +61,7 @@ def _session_dict(session: AgentSession) -> dict[str, object]:
 async def create_session(
     payload: SessionCreate, db: Session = Depends(get_db)
 ) -> dict[str, object]:
-    if payload.source == "telegram" and payload.external_id:
-        # Telegram chat id maps to exactly one session.
-        existing = db.scalar(
-            select(AgentSession).where(
-                AgentSession.source == "telegram",
-                AgentSession.external_id == payload.external_id,
-            )
-        )
-        if existing is not None:
-            return _session_dict(existing)
-    session = AgentSession(source=payload.source, external_id=payload.external_id)
+    session = AgentSession(source=payload.source)
     db.add(session)
     db.commit()
     db.refresh(session)
@@ -119,8 +109,10 @@ async def send_message(
         raise HTTPException(status_code=409, detail="Hermes session is not initialized")
 
     content_blocks = None
-    prompt_text = payload.content
+    prompt_text = minimize_chat_input(payload.content)
     if payload.image is not None:
+        if needs_score_image_crop(payload.content):
+            raise HTTPException(status_code=422, detail=SCORE_IMAGE_INSTRUCTION)
         try:
             raw = base64.b64decode(payload.image.data, validate=True)
         except (binascii.Error, ValueError) as exc:
@@ -133,7 +125,7 @@ async def send_message(
             raise HTTPException(status_code=413, detail="Image is too large") from exc
         except InvalidChatImage as exc:
             raise HTTPException(status_code=422, detail="Invalid or unsupported image") from exc
-        prompt_text = with_image_instruction(payload.content)
+        prompt_text = with_image_instruction(prompt_text)
 
     try:
         response, used_hermes_session_id = await hermes_manager.prompt(

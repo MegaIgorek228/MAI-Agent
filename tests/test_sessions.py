@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from app.db import SessionLocal
 from app.hermes_client import hermes_manager, with_image_instruction
+from app.models import AgentSession
 from conftest import IMAGE_MARKER
 from PIL import Image
 
@@ -148,6 +150,33 @@ def test_web_public_links_canonicalized_in_response_and_history(client, monkeypa
     assert client.get(route).json() == [{"role": "assistant", "content": expected}]
 
 
+def test_public_link_forms_keep_admissions_path_and_strip_private_components():
+    from app.chat_links import public_chat_links
+
+    assert public_chat_links(
+        "priem.mai.ru/base/apply/?private=marker "
+        "//priem.mai.ru/orders/application/#marker "
+        "https://mai.ru/abitur/priemDoc/ "
+        "example.test/private?token=marker"
+    ) == (
+        "https://priem.mai.ru/base/apply/ "
+        "https://priem.mai.ru/orders/application/ "
+        "https://mai.ru/abitur/priemDoc/ "
+        "[ссылка скрыта]"
+    )
+
+
+def test_phone_is_preserved_when_needed_for_contact_request():
+    from app.chat_privacy import minimize_chat_input
+
+    phone = "+7 (000) 123-45-67"
+    contact_request = f"Можно ли позвонить на {phone} по вопросу о документах?"
+    assert minimize_chat_input(contact_request) == contact_request
+    assert minimize_chat_input(f"Какие документы нужны? Мой телефон {phone}") == (
+        "Какие документы нужны? Мой телефон [телефон скрыт]"
+    )
+
+
 def test_delete_session(client, monkeypatch):
     state = _mock_hermes(monkeypatch)
     session_id = client.post("/chat/sessions", json={}).json()["id"]
@@ -156,16 +185,24 @@ def test_delete_session(client, monkeypatch):
     assert state["closed"] == [session_id]
 
 
-def test_telegram_chat_maps_to_single_session(client, monkeypatch):
-    _mock_hermes(monkeypatch)
-    first = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    second = client.post(
-        "/chat/sessions", json={"source": "telegram", "external_id": "42"}
-    ).json()
-    assert first["id"] == second["id"]
-    assert first["source"] == "telegram"
+def test_web_cannot_access_telegram_session(client, monkeypatch):
+    state = _mock_hermes(monkeypatch)
+    with SessionLocal.begin() as db:
+        session = AgentSession(source="telegram", external_id="42", hermes_session_id="synthetic")
+        db.add(session)
+        db.flush()
+        session_id = session.id
+
+    for payload in ({"source": "telegram", "external_id": "42"}, {"external_id": "42"}):
+        assert client.post("/chat/sessions", json=payload).status_code == 422
+    route = f"/chat/sessions/{session_id}"
+    assert client.get(route).status_code == 404
+    assert client.get(f"{route}/messages").status_code == 404
+    assert client.post(f"{route}/messages", json={"content": "Synthetic"}).status_code == 404
+    assert client.delete(route).status_code == 404
+    assert not state["closed"]
+    with SessionLocal() as db:
+        assert db.get(AgentSession, session_id).source == "telegram"
 
 
 def test_two_sessions_are_isolated(client, monkeypatch):

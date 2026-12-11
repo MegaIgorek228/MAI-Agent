@@ -25,6 +25,9 @@ PRIVATE_ID = "SYN-E2E-PRIVATE-ID"
 PERSON = "Synthetic Test Person"
 BIRTH = "2000-01-01"
 IMAGE_MARKER = "SYNTHETIC_IMAGE_PRIVATE_TAG"
+PHONE = "+7 (000) 123-45-67"
+PUBLIC_LINK = "https://priem.mai.ru/base/apply/"
+LINK_MARKER = "SYNTHETIC_LINK_PRIVATE_TAG"
 
 
 def unwrap_tool(content):
@@ -65,9 +68,9 @@ def model_receiver(observations):
                 args = {"full_name": PERSON, "date_of_birth": BIRTH}
             elif "CASE_SUMMARY" in content:
                 suffix = "sql_query"
-                args = {
-                    "sql": "SELECT COUNT(*) AS n, AVG(score) AS mean FROM ege_scores"
-                }
+                args = {"sql": "SELECT COUNT(*) AS n, AVG(score) AS mean FROM ege_scores"}
+            elif "CASE_DOCUMENTS" in content:
+                message["content"] = f"Подать документы: {PUBLIC_LINK}?ref={LINK_MARKER}"
         if suffix:
             tool = next(
                 t["function"]["name"]
@@ -88,7 +91,9 @@ def model_receiver(observations):
         elif last["role"] == "tool":
             result = unwrap_tool(last["content"])
             if "rows" in result:
+                assert result["columns"] == ["n", "mean"]
                 row = result["rows"][0]
+                assert set(row) == {"n", "mean"}
                 message["content"] = f"Count={row['n']}; Mean={row['mean']}"
         finish = "tool_calls" if suffix else "stop"
         common = {"id": "synthetic", "created": 0, "model": payload["model"]}
@@ -195,7 +200,7 @@ async def exercise(base, profile, observations):
         assert summary_calls and all(
             name.endswith("sql_query") for name in summary_calls
         )
-        print("Scripted model summary: count=2, mean=85, tools=sql_query", flush=True)
+        print("Scripted model summary: count=2, mean=85, aggregate SQL projection", flush=True)
         code = answer.split("/confirm_ege ", 1)[1].split(".", 1)[0]
         request_count = len(observations)
         assert await send(sid, f"/confirm_ege {code}") == "Подтверждённые результаты перенесены."
@@ -209,6 +214,21 @@ async def exercise(base, profile, observations):
         Image.new("RGBA", (8, 4), (100, 30, 5, 110)).save(source, "PNG", pnginfo=note)
         raw = source.getvalue()
         assert IMAGE_MARKER.encode() in raw
+        start = len(observations)
+        document_request = f"CASE_DOCUMENTS Какие документы нужны? {PHONE} {PUBLIC_LINK}?ref={LINK_MARKER}"
+        assert await send(sid, document_request) == f"Подать документы: {PUBLIC_LINK}"
+        assert any("CASE_DOCUMENTS" in str(body["messages"]) for body in observations[start:])
+        assert all(
+            PHONE not in str(body["messages"]) and LINK_MARKER not in str(body["messages"])
+            for body in observations[start:]
+        )
+        start = len(observations)
+        rejected = await client.post(f"/chat/sessions/{sid}/messages", json={
+            "content": "Покажи баллы ЕГЭ",
+            "image": {"data": base64.b64encode(raw).decode(), "mime_type": "image/png"},
+        })
+        assert rejected.status_code == 422 and "только_баллы" in rejected.json()["detail"]
+        assert len(observations) == start
         start = len(observations)
         assert (
             await send(
@@ -241,6 +261,11 @@ async def exercise(base, profile, observations):
                 fake_download,
             ),
         ):
+            await telegram_service._handle_photo(
+                "synthetic", "123", [{"file_id": "synthetic"}], "Покажи баллы ЕГЭ"
+            )
+            assert len(observations) == start
+            assert "только_баллы" in sent.pop()["text"]
             await telegram_service._handle_update(
                 "synthetic",
                 {
@@ -303,6 +328,8 @@ async def exercise(base, profile, observations):
         for content in tool_rows
     )
     assert any(role == "user" and "CASE_EGE" in content for role, content in rows)
+    assert any(role == "assistant" and content.endswith(PUBLIC_LINK) for role, content in rows)
+    assert all(PHONE not in content and LINK_MARKER not in content for _, content in rows if content)
     for artifact in profile.rglob("*"):
         if artifact.is_file() and artifact.suffix != ".pyc":
             stored = artifact.read_bytes()

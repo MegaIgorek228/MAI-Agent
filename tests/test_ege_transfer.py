@@ -3,7 +3,9 @@ import os
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
+import pytest
 from app import mcp_tools
 from app.db import FisSessionLocal
 from app.ege_confirmation import MCP_TURN_HEADER
@@ -13,18 +15,42 @@ from app.models import SyntheticEgeCandidate, SyntheticEgeResult
 from fastmcp import Client
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 
-def test_confirmed_transfer_over_mcp(monkeypatch, tmp_path):
+@pytest.fixture
+def isolated_own_engine(tmp_path):
     port = os.getenv("MAI_EGE_TEST_POSTGRES_PORT")
-    url = (
-        f"postgresql+psycopg://postgres:synthetic_task9@127.0.0.1:{int(port)}/mai_task9_verification"
-        if port else f"sqlite:///{(tmp_path / 'own.db').as_posix()}"
-    )
-    own_engine = create_engine(url)
+    if not port:
+        engine = create_engine(f"sqlite:///{(tmp_path / 'own.db').as_posix()}")
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+
+    url = f"postgresql+psycopg://postgres:synthetic_task9@127.0.0.1:{int(port)}/mai_task9_verification"
+    schema = f"task9_{uuid4().hex}"
+    admin = create_engine(url)
+    engine = create_engine(url, connect_args={"options": f"-c search_path={schema}"})
+    try:
+        with admin.begin() as db:
+            db.execute(CreateSchema(schema))
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+            with admin.begin() as db:
+                db.execute(DropSchema(schema, cascade=True))
+    finally:
+        admin.dispose()
+
+
+def test_confirmed_transfer_over_mcp(monkeypatch, isolated_own_engine):
+    own_engine = isolated_own_engine
     monkeypatch.setattr(mcp_tools, "OwnSessionLocal", sessionmaker(bind=own_engine))
     with own_engine.begin() as db:
-        if port:
+        if own_engine.dialect.name == "postgresql":
             db.exec_driver_sql(OWN_BUSINESS_DDL)
         else:
             db.exec_driver_sql(
@@ -168,9 +194,11 @@ def test_confirmed_transfer_over_mcp(monkeypatch, tmp_path):
                 )
             code = await prepare("web-a", identity)
             assert code not in entries["web-a"].history[-1]["content"]
-            for _ in range(2):
-                await manager.prompt("web-a", "web-a", f"/confirm_ege {code}")
-                assert counts() == (1, 1)
+            replies = await asyncio.gather(*(
+                manager.prompt("web-a", "web-a", f"/confirm_ege {code}") for _ in range(2)
+            ))
+            assert sum(reply == "Подтверждённые результаты перенесены." for reply, _ in replies) == 1
+            assert counts() == (1, 1)
             with own_engine.connect() as db:
                 applicant = (
                     db.execute(text("SELECT id, full_name, CAST(date_of_birth AS TEXT) AS date_of_birth, "
@@ -190,7 +218,4 @@ def test_confirmed_transfer_over_mcp(monkeypatch, tmp_path):
                     **expected,
                 }
 
-    try:
-        asyncio.run(scenario())
-    finally:
-        own_engine.dispose()
+    asyncio.run(scenario())
